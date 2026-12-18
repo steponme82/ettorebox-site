@@ -11,6 +11,8 @@ import { initModels, loadAssets } from "./edmodels.js";
 import { initMidi } from "./edmidi.js";
 import { initScenes } from "./edscenes.js";
 import { initPhone } from "./edphone.js";
+import { initPackage } from "./edpackage.js";
+import { initTuner } from "./edtuner.js";
 
 let pingTimer = null, connecting = false, progress = 0;
 // (ettorebox, 2026-12-02) a slow link: Bluetooth, told by how long STATE takes (a few ms over USB, a quarter of a second over
@@ -31,6 +33,7 @@ function setConn(c) {
   const up = c === "ready";
   $("conn").hidden = !(up || c === "lost");
   $("load").hidden = !up;
+  if (!up) { app.ping = null; renderBatt(); }
   $("lostbar").hidden = c !== "lost";
   $("shell").inert = c === "lost";
   if (c === "lost") $("status").textContent = "Disconnected";
@@ -116,7 +119,7 @@ async function ping() {
     const gap = Date.now() - pinged;
     pinged = Date.now();
     if (gap > 4000 && app.conn === "ready") { await app.ed.watch(true); if (!comparing()) { app.st = await app.ed.state(); app.focus = app.st.focus; emit("state", { push: true }); } }
-    app.ping = await app.ed.ping(); renderLoad(); emit("ping");
+    app.ping = await app.ed.ping(); renderLoad(); renderBatt(); emit("ping");
   } catch (_) { }
 }
 
@@ -275,6 +278,19 @@ function renderLoad() {
   el.setAttribute("aria-label", p.bypass ? "DSP overload: the pedal bypasses the effects" : `DSP load ${p.load} percent`);
   if ($("loadpop").matches(":popover-open")) renderLoadPop();
 }
+// ettorebox beta 66 (editor protocol 17): the pedal's battery, as PLAY's gauge shows it (the iPad app's pedal: the iPad's), in
+// the connection's button; red at 15 % or less, amber at 30 % or less, as on the pedal
+function battWords(p) { return p.battery === null ? (p.usbPower ? "On USB power" : "No reading") : `${p.battery} %${p.usbPower ? ", on USB power" : ""}`; }
+function renderBatt() {
+  const el = $("batt"), p = app.ping;
+  const has = !!p && p.battery !== undefined && (p.battery !== null || p.usbPower);
+  el.hidden = !has;
+  if (!has) return;
+  el.textContent = "";
+  el.append(icon("batt"), p.battery === null ? "USB" : `${p.battery}%`);
+  el.dataset.level = p.battery === null ? "ok" : p.battery <= 15 ? "low" : p.battery <= 30 ? "warm" : "ok";
+  el.title = `Battery: ${battWords(p)}`;
+}
 function renderLoadPop() {
   const p = app.ping, pop = $("loadpop"), lv = loadLevel(p);
   const words = { ok: "Room to spare.", warm: "Getting full: another heavy block may not fit.", high: "Near the limit. One more block can push the pedal into its overload guard.",
@@ -306,7 +322,8 @@ function renderConnPop() {
   }
   pop.append(h("h2", { text: i.identity.replace(/_9?\d+$/, "") }),
     h("dl", { class: "facts" }, h("dt", { text: "Firmware" }), h("dd", { text: fwLabel(i.version) }), h("dt", { text: "Port" }), h("dd", { text: i.port }),
-      h("dt", { text: "Presets" }), h("dd", { text: `${i.nslot}, ${app.slots.filter((s) => s.saved).length} of yours` })),
+      h("dt", { text: "Presets" }), h("dd", { text: `${i.nslot}, ${app.slots.filter((s) => s.saved).length} of yours` }),
+      app.ping && app.ping.battery !== undefined && [h("dt", { text: "Battery" }), h("dd", { text: battWords(app.ping) })]),
     h("h3", { text: "Keys" }),
     h("dl", { class: "keys" }, h("dt", { text: "/" }), h("dd", { text: "search the presets" }), h("dt", { text: "[  ]" }), h("dd", { text: "previous, next preset" }),
       h("dt", { text: "Ctrl or ⌘ + S" }), h("dd", { text: "save" }), h("dt", { text: "F2" }), h("dd", { text: "rename the preset chosen in the list" })),
@@ -314,7 +331,7 @@ function renderConnPop() {
 }
 
 // ---- start ----
-initPresets(); initSound(); initMidi(); initScenes(); initPhone();
+initPresets(); initSound(); initMidi(); initScenes(); initPhone(); initPackage(); initTuner();
 await initModels();
 on("view-go", (v) => setView(v));
 $("reconnect").onclick = connect;

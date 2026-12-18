@@ -8,7 +8,7 @@
 // pedal and the foot controller's buttons, changed from there.
 
 import { app, $, h, on, emit, blk, typeOf, fill, blockIndex, say, choices, shownTypes } from "./edcore.js";
-import { sendParam, setFocus, toggle, setType, paramChoices, optionOf, gtSplit, notesOn, setTempo, tapTempo, LVL_K, levelText } from "./edsound.js";
+import { sendParam, setFocus, toggle, setType, paramChoices, optionOf, gtSplit, notesOn, setTempo, tapTempo, LVL_K, levelText, moveBy } from "./edsound.js";
 import { comparing } from "./edpresets.js";
 import { scenesNow, sceneTitle, sceneShort, sceneMask, sceneKnown, recallScene, toggleScene, sceneForm } from "./edscenes.js";
 import { TONES, PICKUPS, gtTone, gtPickup, gtPack, NOTES, syncTop, noteName } from "./pxedit.js";
@@ -206,8 +206,18 @@ function noteRow(b) {
     h("button", { type: "button", class: "btn small", text: "TAP", title: "Tap the beat: two taps set the tempo", onclick: tapTempo }));
 }
 
+// (ettorebox beta 66) the block's place in the chain, one place a tap, as the pedal's MOVE (PUSH twice, KNOB, PUSH) and the
+// desktop's arrows: the page stays with the block where it goes
+function placeRow(b, i, n) {
+  const name = blk(b).name;
+  const go = (d, text, label) => h("button", { type: "button", class: "btn", "aria-label": label, disabled: d < 0 ? i <= 0 : i >= n - 1,
+    onclick: () => moveBy(b, d) }, text);
+  return h("div", { class: "ph-row ph-place" }, h("span", { class: "ph-lab", text: "PLACE" }),
+    h("div", { class: "ph-mv" }, go(-1, "‹ Earlier", `Move ${name} earlier in the chain`), go(1, "Later ›", `Move ${name} later in the chain`)));
+}
+
 // ---- a page: one block ----
-function page(b, i, n) {
+function page(b, i, n, live = false) {
   const B = blk(b), p = app.st.preset, T = typeOf(p, b), t = p.type[b];
   const sw = h("button", { type: "button", class: "switch", role: "switch", onclick: () => toggle(b) }, h("i"), h("span"));
   const sel = h("select", { "aria-label": `${B.name} type`, onchange: () => setType(b, +sel.value) }, shownTypes(b).map((j) => h("option", { value: j, text: B.types[j].name })));
@@ -231,6 +241,7 @@ function page(b, i, n) {
   });
   if (faders.length) el.append(h("div", { class: "ph-faders" }, faders));
   if (!T.params.length) el.append(h("p", { class: "dim", text: "This type has no settings." }));
+  if (!live && n > 1) el.append(placeRow(b, i, n));   // (not on LIVE's block: that one is for playing)
   paints.push(() => {
     const on1 = !!app.st.preset.on[b];
     el.style.setProperty("--c", on1 ? B.color : "var(--faint)");    // (its faders grey while it is off;
@@ -251,7 +262,7 @@ function panelOf(b) {
   const keep = paints, own = [];
   paints = own;
   let el;
-  try { el = page(b, i, order.length); } finally { paints = keep; }
+  try { el = page(b, i, order.length, true); } finally { paints = keep; }
   el.className = "lv-blk";
   el.removeAttribute("data-b");
   el.setAttribute("aria-label", `${blk(b).name}: the block chosen on the board`);

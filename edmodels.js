@@ -11,6 +11,9 @@ import { Library, KINDS, slotRef, usage, retarget, renamePacked, cleanSlotName, 
 import { t3kReady, t3kSelect, t3kSelectHere, t3kNoteRead, t3kSignIn, t3kSignedIn, t3kSignOut, t3kTone, t3kModels, t3kDownload, t3kSource, t3kUser, t3kList, t3kA2Count, t3kLink, t3kPicture, T3K_LISTS } from "./pxt3k.js";
 
 let lib = null, namDi = null;
+// this browser's library (null until initModels opened it): the sound package (edpackage.js) takes from it the captures an
+// older pedal cannot send back, and tells it which capture each place holds after a copy
+export const library = () => lib;
 const queue = { nam: [], ir: [] };                // what the last "add files" did, file by file
 const libList = { nam: [], ir: [] };              // the library's entries, read again after each change
 const pedal = () => pedalKey(app.info && app.info.identity);

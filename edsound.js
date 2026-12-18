@@ -59,12 +59,17 @@ function stepType(b, d) {
 async function sendOrder(order) {
   await act(async () => { if (await app.ed.order(order) === 0) app.st.preset.order = order; await sync(); renderTiles(); renderPage(); });
 }
-function moveBlock(b, d) {
-  if (comparing()) return;
+// a block one place earlier (d -1) or later (d 1) in the chain, as the pedal's MOVE does it one KNOB step at a time (ettorebox
+// beta 66: also the phone's block page, edphone.js)
+export function moveBy(b, d) {
+  if (comparing()) return Promise.resolve();
   const o = [...app.st.preset.order], i = o.indexOf(b), j = i + d;
-  if (j < 0 || j >= o.length) return;
+  if (i < 0 || j < 0 || j >= o.length) return Promise.resolve();
   [o[i], o[j]] = [o[j], o[i]];
-  sendOrder(o).then(() => document.querySelector(`.tile[data-b="${b}"] .tsel`)?.focus());
+  return sendOrder(o);
+}
+function moveBlock(b, d) {
+  moveBy(b, d).then(() => document.querySelector(`.tile[data-b="${b}"] .tsel`)?.focus());
 }
 
 // ---- the header ----

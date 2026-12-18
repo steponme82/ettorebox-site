@@ -3,7 +3,7 @@
 // Request / reply, one at a time; STATE frames the pedal pushes while watched go to onState.
 
 import { PORT_RE } from "./pxota.js";
-import { pack7, SLOT_BYTES } from "./pxnam.js";
+import { pack7, unpack7, slotOk, SLOT_BYTES } from "./pxnam.js";
 import { IR_BYTES, IR_CHUNK } from "./pxir.js";
 import { indexKnob } from "./pxlib.js";
 
@@ -11,7 +11,8 @@ const H = [0x7D, 0x4F, 0x50];
 export const C = { INFO: 1, CAT_BLOCK: 2, CAT_TYPE: 3, TEXTS: 4, STATE: 5, SET: 6, ORDER: 7, NAME: 8, PUT: 9, SELECT: 10,
   FOCUS: 11, LIST: 12, SLOT_GET: 13, SLOT_PUT: 14, COMMIT: 15, SAVE: 16, WATCH: 17, PING: 18,
   NAM_LIST: 19, NAM_WRITE: 20, NAM_COMMIT: 21, NAM_ERASE: 22, DIAG: 23, IR_LIST: 24, IR_WRITE: 25, IR_COMMIT: 26, IR_ERASE: 27,
-  USB_AUDIO: 28, MIDI_IN: 29, MAP: 30, NAM_RENAME: 31, PL: 32, SCENE: 33, TEMPO: 34, GLOBALS: 35, PATH: 36 };
+  USB_AUDIO: 28, MIDI_IN: 29, MAP: 30, NAM_RENAME: 31, PL: 32, SCENE: 33, TEMPO: 34, GLOBALS: 35, PATH: 36, NAM_READ: 37,
+  TUNER: 38 };
 export const NAM_CHUNK = 112;     // bytes per NAM_WRITE (firmware/px_models.h NM_CHUNK)
 // test build 50: a scene's name as the pedal keeps it: ASCII 32..126, in capitals as the pedal draws them, max characters at most
 // (Editor.sceneNameMax: 8 from protocol 11, ettorebox beta 59; 3 before)
@@ -27,6 +28,22 @@ export const gtPickup = (v) => Math.min(3, Math.floor((v | 0) / 10));
 export const gtPack = (tone, pickup) => (tone | 0) + 10 * (pickup | 0);
 // a scene's INPUT step over its patch's INPUT: 0 none, then these dB (firmware/px_midi.h PX_SI_DB)
 export const SCENE_STEPS_DB = [0, -6, -3, 3, 6, 9, 12, 15];
+// protocol 17 (ettorebox beta 66): the input check's verdicts, as PING ends with them (firmware/ui.h ic_verdict's order):
+// nothing heard, too low (change: the dB to add), right, too hot (change: the dB to take off), the guitar clips the converter
+export const INPUT_CHECK = ["quiet", "low", "good", "hot", "clip"];
+// a pitch as a tuner shows it: the nearest note (A4 = 440 Hz, as the pedal's), its octave, how far off in cents (-50..+50), in
+// tune within 5 cents either way (the pedal's green), and the guitar's open string nearest to it in standard tuning
+export const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+export const STRINGS = [{ name: "E", n: 6, midi: 40 }, { name: "A", n: 5, midi: 45 }, { name: "D", n: 4, midi: 50 },
+  { name: "G", n: 3, midi: 55 }, { name: "B", n: 2, midi: 59 }, { name: "E", n: 1, midi: 64 }];
+export function pitchOf(hz) {
+  if (!(hz > 20)) return null;
+  const st = 12 * Math.log2(hz / 440), r = Math.round(st), midi = 69 + r;
+  const cents = Math.round((st - r) * 100);
+  const s = STRINGS.reduce((b, x) => (Math.abs(x.midi - (69 + st)) < Math.abs(b.midi - (69 + st)) ? x : b));
+  return { hz, midi, note: NOTE_NAMES[((midi % 12) + 12) % 12], octave: Math.floor(midi / 12) - 1, cents, inTune: cents > -5 && cents < 5,
+    string: s, onString: s.midi === midi };
+}
 // ettorebox beta 64, protocol 15: the WAH SWEET SPOT's values (firmware/px_midi.h px_wahspot_ok): 0 EVEN, 20 to 80 in steps of 5
 export const wahSpotOk = (v) => v === 0 || (Number.isInteger(v) && v >= 20 && v <= 80 && v % 5 === 0);
 export const WAH_SPOTS = [0, ...Array.from({ length: 13 }, (_, i) => 20 + 5 * i)];
@@ -54,7 +71,7 @@ function fail(code, msg) { const e = new Error(msg); e.code = code; return e; }
 // (ettorebox beta 55) the replies that begin with their request's own numbers (firmware/px_editor.h): over a slow link (a
 // phone's Bluetooth) a request asked again may be answered twice, and the late answer must not be taken for the next
 // request's of the same kind
-const ECHO = { [C.CAT_BLOCK]: 1, [C.CAT_TYPE]: 2, [C.TEXTS]: 3 };
+const ECHO = { [C.CAT_BLOCK]: 1, [C.CAT_TYPE]: 2, [C.TEXTS]: 3, [C.NAM_READ]: 3 };
 // each firmware's catalogue, or the part of it read so far, for as long as this page lives (catalog): a connect after a lost
 // link goes on from there even where the browser keeps nothing
 const catMem = new Map();
@@ -104,6 +121,7 @@ export class Editor {
     this.onLost = null;           // () => {}: the pedal stopped answering
     this.onMidi = null;           // (bytes) => {}: a musical message the pedal sent (docs/MIDI.md), not SysEx
     this.onMidiIn = null;         // ({ type: "cc" | "pc", n1, n2, count }) => {}: protocol 5, what a controller sent the pedal
+    this.onTuner = null;          // (tuner) => {}: protocol 17, the pedal's tuner as it reads (Editor._tuner), pushed and replied
     this.tap = null;              // ("in" | "out", bytes) => {}: every message both ways (the editor's diary, eddiary.js)
     this.link = null;
     this.queue = Promise.resolve();
@@ -119,7 +137,7 @@ export class Editor {
     if (d.length && d[0] !== 0xF0) { if (this.onMidi) { try { this.onMidi(d); } catch (_) { } } return; }
     if (d.length < 6 || d[0] !== 0xF0 || d[1] !== H[0] || d[2] !== H[1] || d[3] !== H[2] || d[d.length - 1] !== 0xF7) return;
     const cmd = d[4], args = d.slice(5, d.length - 1);
-    if (this.waiting && this.waiting.cmd === cmd) {
+    if (this.waiting && this.waiting.cmd === cmd && !(cmd === C.TUNER && args[0] === 2)) {   // (TUNER: rc 2, a push)
       const w = this.waiting;
       if (w.echo && w.args.slice(0, w.echo).some((x, i) => (x & 0x7F) !== args[i])) return;   // (an earlier request's, late)
       this.waiting = null; clearTimeout(w.timer); w.resolve(args);
@@ -129,6 +147,7 @@ export class Editor {
     if (cmd === C.MIDI_IN && this.onMidiIn && args.length >= 4) {
       try { this.onMidiIn({ type: args[0] === 1 ? "pc" : "cc", n1: args[1], n2: args[2], count: args[3] }); } catch (_) { }
     }
+    if (cmd === C.TUNER && this.onTuner && args.length >= 6) { try { this.onTuner(this._tuner(args)); } catch (_) { } }
   }
   _send(cmd, args) {
     if (!this.link) throw fail("closed", "not connected");
@@ -347,7 +366,15 @@ export class Editor {
   // (protocol 5: bit 1 also asks for MIDI_IN, what a controller sends the pedal, pushed while watched)
   async watch(on) { return (await this.request(C.WATCH, [on ? (this.hasPedalLearn ? 3 : 1) : 0]))[0]; }
   async ping() {
-    const r = await this.request(C.PING), p = { load: r[0], bypass: !!(r[1] & 1), c1: !!(r[1] & 2) };
+    let r = await this.request(C.PING);
+    const p = { load: r[0], bypass: !!(r[1] & 1), c1: !!(r[1] & 2) };
+    if (this.hasTuner && r.length >= 8) {   // protocol 17 (ettorebox beta 66): 6 bytes after all the others
+      const t = r.slice(r.length - 6), chk = (v, c) => ({ verdict: INPUT_CHECK[v] || "quiet", change: c - 64 });
+      p.battery = t[0] <= 100 ? t[0] : null;          // (%, null: no reading)
+      p.usbPower = !!(t[1] & 1);
+      p.inputCheck = { settings: chk(t[2], t[3]), preset: chk(t[4], t[5]) };
+      r = r.slice(0, r.length - 6);
+    }
     if (r.length >= 8) Object.assign(p, { peak: r[2], peakAll: r[3], xrun: r[4] | r[5] << 7, clip: r[6] | r[7] << 7 });   // v40.1
     if (r.length >= 12) Object.assign(p, { stackFree: (r[8] | r[9] << 7) * 4, irqStackFree: (r[10] | r[11] << 7) * 4 });
     // v40.2: then a count and that many 2-byte figures (the DSP profile, tools/dsp.mjs): the stack figures end before it
@@ -392,6 +419,42 @@ export class Editor {
   async namRename(slot, name) {
     const b = [...String(name).slice(0, 11)].map((c) => c.charCodeAt(0) & 0x7F);
     return (await this.request(C.NAM_RENAME, [slot, ...b, 0], 6000))[1];
+  }
+  // protocol 16 (ettorebox beta 65): a user slot sent back as the pedal keeps it, the very bytes namUpload sends (pxnam.js
+  // SLOT_BYTES: the header with its name, level trim and CRC, then the weights) -> Uint8Array, or null for an empty slot.
+  // Checked here as the pedal checks a commit (pxnam.js slotOk); one that came out damaged is read once more from the start
+  get hasNamRead() { return !!(this.info && this.info.proto >= 16); }
+  // protocol 17 (ettorebox beta 66): the pedal's tuner (TUNER), its battery and input check (PING's last bytes), SETTINGS'
+  // CHANNEL, SEND and CLOCK > TEMPO (MAP's last bytes). tuner(): read; tuner(true): open the pedal's own tuner page (its output
+  // fades to silence while it is open, as on the pedal), tuner(false): close it. While the editor watches and the page is open
+  // (from here or on the pedal) the pedal pushes each reading, about 20 a second, and once more as it closes: onTuner. The
+  // reply goes to onTuner too (each frame says it all)
+  // -> { rc (0 ok, 1 the pedal is on another page: not opened), open, muted, hz (0: no note), pushed (a push: rc 2 on the wire) }
+  get hasTuner() { return !!(this.info && this.info.proto >= 17); }
+  _tuner(r) {
+    return { rc: r[0] === 2 ? 0 : r[0] | 0, open: !!r[1], muted: !!r[2], hz: ((r[3] | 0) | (r[4] | 0) << 7 | (r[5] | 0) << 14) / 100, pushed: r[0] === 2 };
+  }
+  async tuner(open) {
+    const t = this._tuner(await this.request(C.TUNER, open === undefined ? [] : [open ? 1 : 0]));
+    if (this.onTuner) { try { this.onTuner(t); } catch (_) { } }
+    return t;
+  }
+  async namRead(slot, progress = () => {}) {
+    const n = Math.ceil(SLOT_BYTES / NAM_CHUNK);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const out = new Uint8Array(SLOT_BYTES);
+      let i = 0;
+      for (; i < n; i++) {
+        const r = await this.request(C.NAM_READ, [slot, i & 0x7F, i >> 7], i ? this.timeout : 3000);
+        if (r[3]) { if (i === 0) return null; break; }           // (empty; or it emptied meanwhile: once more from the start)
+        const want = Math.min(NAM_CHUNK, SLOT_BYTES - i * NAM_CHUNK), piece = unpack7(r.slice(4), want);
+        if (piece.length !== want) break;
+        out.set(piece, i * NAM_CHUNK);
+        progress((i + 1) / n);
+      }
+      if (i === n && slotOk(out)) return out;
+    }
+    throw new Error(`the pedal sent capture U${String(slot + 1).padStart(2, "0")} back damaged`);
   }
   // v38 (protocol 3): cabinet IRs. list -> [{ slot, used, name }]
   get hasIr() { return !!(this.info && this.info.proto >= 3); }
@@ -451,10 +514,12 @@ export class Editor {
     const ur = q.i < q.a.length ? q.b() : -1;   // (test build 43: after the entries)
     const tb = q.i < q.a.length ? q.b() : -1, vb = q.i < q.a.length ? q.b() : -1;   // (protocol 6: then two more)
     const eb = q.i + 5 <= q.a.length ? [q.b(), q.b(), q.b(), q.b(), q.b()] : null;   // (protocol 8, ettorebox beta 53: then the EQ)
+    const mb = eb && q.i + 2 <= q.a.length ? [q.b(), q.b()] : null;   // (protocol 17, ettorebox beta 66: then CHANNEL, SEND, CLOCK)
     return { rc, each, inputDb, tails: !!(fl & 1), btPower: (fl >> 1) & 3, outMode: (fl >> 3) & 3, entries,
       usb: ur < 0 ? null : { send: ur & 3, cut: !!(ur & 4), ret: (ur >> 3) & 15 },
       more: tb < 0 || vb < 0 ? null : { tone: tb & 15, pickup: (tb >> 4) & 3, view: vb & 3, sceneWins: !!(vb & 4), feetPresets: !!(vb & 8), volAt: (vb >> 4) & 1 },
-      eq: eb && { bass: eb[0] - 12, mid: eb[1] - 12, freq: eb[2], width: eb[3], treble: eb[4] - 12 } };
+      eq: eb && { bass: eb[0] - 12, mid: eb[1] - 12, freq: eb[2], width: eb[3], treble: eb[4] - 12 },
+      midi: mb && { chan: mb[0], send: !!(mb[1] & 1), clock: !!(mb[1] & 2) } };
   }
   async pedalMap() { return this._map(await this.request(C.MAP)); }
   // inputDb: SETTINGS' INPUT, -10..+10 dB (the guitar's level into the chain); tails: TAILS; btPower: 0 HIGH, 1 MID, 2 LOW;
@@ -462,7 +527,9 @@ export class Editor {
   // more (protocol 6): as _map gives it; null leaves those settings as they are (the routing must then be sent too: usb)
   // eq (protocol 8, ettorebox beta 53): SETTINGS' EQ, as _map gives it, { bass, mid, treble: -12..+12 dB, freq: 0..15
   // (EQ_HZ's), width: 0..4 (VERY WIDE .. VERY NARROW) }; null leaves it as it is (usb and more must then be sent too)
-  async setPedalMap(each, entries, inputDb = 0, tails = false, btPower = 0, outMode = 0, usb = null, more = null, eq = null) {
+  // midi (protocol 17, ettorebox beta 66): SETTINGS' { chan (0 OMNI, 1..16), send, clock (CLOCK > TEMPO) }, as _map gives it; null
+  // leaves them as they are (usb, more and eq must then be sent too)
+  async setPedalMap(each, entries, inputDb = 0, tails = false, btPower = 0, outMode = 0, usb = null, more = null, eq = null, midi = null) {
     const a = [1, each ? 1 : 0, Math.max(0, Math.min(20, Math.round(inputDb) + 10)),
       (tails ? 1 : 0) | (Math.max(0, Math.min(2, btPower | 0)) << 1) | (Math.max(0, Math.min(2, outMode | 0)) << 3)];
     for (const e of entries) a.push(...(e ? [1, e.src, e.dst, e.mode] : [0, 0, 0, 0]));
@@ -472,6 +539,7 @@ export class Editor {
       (this.hasTwoJobs && more.volAt ? 16 : 0));   // (bit 4 only to protocol 7: a test build 50 pedal refuses it)
     const cl = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(+v) || 0));
     if (usb && more && eq) a.push(cl(eq.bass, -12, 12) + 12, cl(eq.mid, -12, 12) + 12, cl(eq.freq, 0, 15), cl(eq.width, 0, 4), cl(eq.treble, -12, 12) + 12);
+    if (usb && more && eq && midi && this.hasTuner) a.push(cl(midi.chan, 0, 16), (midi.send ? 1 : 0) | (midi.clock ? 2 : 0));
     return this._map(await this.request(C.MAP, a, 4000));
   }
   // protocol 6 (test builds 46 to 49): a preset's own controls learned on the pedal (firmware/px_midi.h mid_pl), which its rows

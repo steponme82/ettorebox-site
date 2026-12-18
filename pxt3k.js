@@ -9,6 +9,10 @@
 // for the pedal and comes back to the editor with them (t3kNote). The token lives in that page's memory only.
 // A free (non-commercial) app may use the Select flow and the bounded lists (the signed-in user's favorites, downloads
 // and own tones, trending, latest), not the search endpoint: the search is TONE3000's own browser, in the popup.
+// In the ettorebox iPad app (ettorebox beta 65: ipad/web/app.js, ipad/ettorebox/EditorPage.swift) the app lends two hooks:
+// __t3kAuth(url) shows TONE3000's page in the system's sign-in sheet and resolves with the address it came back to (the
+// redirect, ettorebox://app/t3k.html, never loaded), and __t3kFetch(url, init) makes this file's requests from the app
+// (a page of the app is no web site TONE3000's API answers): the same flow, no popup and no t3k.html.
 
 // The publishable key of OpenPocket's TONE3000 app (www.tone3000.com/settings): public by design (browser code).
 export const T3K_CLIENT_ID = "t3k_pub_OvUHfN4NJJMeMM-5d8Px1XDFBMcTYJ_0";
@@ -21,6 +25,7 @@ const cid = () => globalThis.__t3kClientId || t3kClientFor(location.origin);   /
 const API = "https://www.tone3000.com/api/v1";
 const REDIRECT = new URL("t3k.html", location.href).href.replace(/[?#].*$/, "");
 const PENDING = "openpocket-t3k", NOTE = "openpocket-t3k-note";   // (sessionStorage: this tab's request; t3k.html's answer)
+const net = (url, init) => (globalThis.__t3kFetch || fetch)(url, init);   // (the app's, in the iPad app)
 
 let token = null;           // { access, refresh, until (ms), client }: in this page only, never stored
 
@@ -53,6 +58,7 @@ function authorizeUrl(client, state, challenge) {
 // (closed before signing in: "cancelled"; refused; an error from TONE3000). No window at all (an in-app browser, or
 // pop-ups blocked): rejects with .noWindow set, and the caller can go there in this tab (t3kSelectHere)
 export function t3kSelect() {
+  if (typeof globalThis.__t3kAuth === "function") return appSelect();
   const win = window.open("about:blank", "t3k", "width=1000,height=760");
   if (!win) return Promise.reject(Object.assign(new Error("the browser opened no TONE3000 window: allow pop-ups for this page"), { noWindow: true }));
   const verifier = newVerifier();
@@ -74,6 +80,20 @@ export function t3kSelect() {
     const poll = setInterval(() => { if (win.closed) finish(reject, new Error("cancelled")); }, 500);
     challengeOf(verifier).then((c) => { win.location.href = authorizeUrl(cid(), state, c); }, (e) => finish(reject, e));
   });
+}
+
+// the same in the iPad app: TONE3000's page in the system's sign-in sheet, its answer in the address it comes back to
+async function appSelect() {
+  const verifier = newVerifier(), state = crypto.randomUUID();
+  let back;
+  try { back = new URL(await globalThis.__t3kAuth(authorizeUrl(cid(), state, await challengeOf(verifier)))); }
+  catch (e) { throw new Error(/cancel/i.test(String(e && e.message || e)) ? "cancelled" : `TONE3000: ${e && e.message || e}`); }
+  const q = Object.fromEntries(back.searchParams);
+  if (q.state !== state) throw new Error("TONE3000 answered with the wrong state (try again)");
+  if (q.error) throw new Error(q.error === "access_denied" ? "cancelled" : `TONE3000: ${q.error}`);
+  if (!q.code) throw new Error(q.canceled ? "cancelled" : "no tone was chosen");
+  if (!q.tone_id && !q.canceled) throw new Error("no tone was chosen");
+  return { code: q.code, tone_id: q.tone_id || null, verifier };
 }
 
 // TONE3000 in this tab (no second window): what t3k.html needs to finish waits in this tab's sessionStorage, then the page
@@ -107,7 +127,7 @@ export function t3kNoteRead() {
 }
 
 async function tokenCall(body, client) {
-  const r = await fetch(`${API}/oauth/token`, {
+  const r = await net(`${API}/oauth/token`, {
     method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ client_id: client, ...body }),
   });
@@ -125,7 +145,7 @@ async function auth() {
   return { Authorization: `Bearer ${token.access}` };
 }
 async function get(path) {
-  const r = await fetch(`${API}${path}`, { headers: await auth() });
+  const r = await net(`${API}${path}`, { headers: await auth() });
   if (r.status === 429) throw new Error("TONE3000 asks to slow down (too many requests): try again in a minute");
   if (r.status === 401) { token = null; throw new Error("the TONE3000 sign-in ended: browse TONE3000 again to sign in"); }
   if (!r.ok) throw new Error(`TONE3000 answered ${r.status}`);
@@ -140,7 +160,7 @@ export async function t3kModels(toneId) {
 }
 // a model's .nam file (text)
 export async function t3kDownload(m) {
-  const r = await fetch(m.model_url, { headers: await auth() });
+  const r = await net(m.model_url, { headers: await auth() });
   if (!r.ok) throw new Error(`the download failed (${r.status})`);
   return r.text();
 }

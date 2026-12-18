@@ -8,12 +8,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#0d0f0e">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#edf1ee" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d0f0e" media="(prefers-color-scheme: dark)">
 <title>ettorebox Editor</title>
 <meta name="description" content="Edit an M-VAVE BlackBox running ettorebox (or OpenPocket) from the browser, over USB or Bluetooth.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
 <link rel="stylesheet" href="editor.css">
 </head>
 <body data-conn="idle" data-view="sound">
@@ -28,10 +27,12 @@
     <button type="button" data-go="midi"><svg class="ic"><use href="#i-midi"/></svg><span>MIDI</span></button>
   </nav>
   <div class="bar-end">
+    <!-- ettorebox beta 66 (editor protocol 17): the pedal's own tuner, here (edtuner.js) -->
+    <button type="button" class="tunebtn" id="tunerbtn" hidden aria-haspopup="dialog" title="The pedal's tuner"><svg class="ic"><use href="#i-fork"/></svg><span>Tuner</span></button>
     <button type="button" class="meter" id="load" popovertarget="loadpop" hidden aria-label="DSP load">
       <span class="meter-l">DSP</span><span class="meter-bar"><i id="loadbar"></i><b id="loadpeak"></b></span><span class="meter-v" id="loadv">–</span>
     </button>
-    <button type="button" class="conn" id="conn" popovertarget="connpop" hidden><i class="dot"></i><span id="status">Not connected</span></button>
+    <button type="button" class="conn" id="conn" popovertarget="connpop" hidden><i class="dot"></i><span id="status">Not connected</span><b class="batt" id="batt" hidden></b></button>
   </div>
 </header>
 
@@ -51,11 +52,15 @@
       <h2 id="presets-h">Presets</h2>
       <label class="btn small" id="imp" for="file" role="button" tabindex="0" title="Import presets from a file">Import</label>
       <button type="button" class="btn small" id="expall" title="Save all 52 presets in one file">Back up all</button>
+      <!-- ettorebox beta 65: all the sounds (presets with their scenes, captures, settings) to a file, from a file, or between the
+           BlackBox and the pedal in the iPad app (docs/edpackage.js) -->
+      <button type="button" class="btn small" id="pkg" title="All your sounds: presets with their scenes, captures, settings">Sounds…</button>
       <!-- ettorebox beta 56 (editor protocol 10): a new preset from a starting point, into the first free place -->
       <button type="button" class="btn small" id="pnew" title="A new preset from one of your starting points" hidden>New…</button>
       <!-- the file inputs: opened by their labels (a tap on a label is a tap on the input: in-app browsers such as MIDIWeb
            open no picker for a script's click), never redrawn, no accept filter (iOS greys out extensions it does not know) -->
       <input type="file" id="file" class="vh" tabindex="-1" aria-hidden="true">
+      <input type="file" id="pkgfile" class="vh" tabindex="-1" aria-hidden="true">
     </div>
     <label class="search"><svg class="ic"><use href="#i-search"/></svg>
       <input type="search" id="psearch" placeholder="Search presets, amps, effects" autocomplete="off" spellcheck="false" aria-label="Search presets" aria-keyshortcuts="/"></label>
@@ -152,6 +157,7 @@
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <dialog class="dlg" id="dlg" aria-labelledby="dlg-h"></dialog>
+<dialog class="dlg tuner" id="tuner" aria-labelledby="tuner-h"></dialog>
 
 <svg hidden>
   <defs>
@@ -170,6 +176,8 @@
     <symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 4.5v11M4.5 10h11"/></symbol>
     <symbol id="i-minus" viewBox="0 0 20 20"><path d="M4.5 10h11"/></symbol>
     <symbol id="i-ext" viewBox="0 0 20 20"><path d="M8 4.5H4.5v11h11V12M11 4.5h4.5V9M15.5 4.5L9 11"/></symbol>
+    <symbol id="i-fork" viewBox="0 0 20 20"><path d="M6.5 2.5v5.5a3.5 3.5 0 0 0 7 0V2.5M10 11.5v6"/></symbol>
+    <symbol id="i-batt" viewBox="0 0 20 20"><rect x="2.5" y="6" width="13" height="8" rx="1.5"/><path d="M17.5 8.75v2.5"/></symbol>
     <symbol id="i-usb" viewBox="0 0 20 20"><path d="M10 17V5M10 5L7.5 7.5M10 5l2.5 2.5M5.5 9v2.5L10 14M14.5 8v2.5L10 12.5"/></symbol>
   </defs>
 </svg>

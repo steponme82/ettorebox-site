@@ -182,3 +182,20 @@ export function pack7(b) {
   }
   return o;
 }
+// and back (ettorebox beta 65, NAM_READ: the pedal packs a slot's piece as pack7 does), `max` bytes at most
+export function unpack7(a, max = Infinity) {
+  const o = [];
+  for (let i = 0; i + 1 < a.length && o.length < max; i += 8) {
+    const hi = a[i];
+    for (let j = 0; j < 7 && i + 1 + j < a.length && o.length < max; j++) o.push((a[i + 1 + j] & 0x7F) | ((hi >> j & 1) << 7));
+  }
+  return Uint8Array.from(o);
+}
+// a user slot's bytes as the pedal checks them before it keeps them (px_models.h nm_hdr_ok and the weights' CRC): the size,
+// "OPNM", version 1, 1871 weights, the CRC
+export function slotOk(b) {
+  if (!(b instanceof Uint8Array) || b.length !== SLOT_BYTES) return false;
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  return v.getUint32(0, true) === 0x4D4E504F && v.getUint16(4, true) === 1 && v.getUint16(6, true) === NW &&
+    v.getUint16(22, true) === crc16(b.subarray(64));
+}

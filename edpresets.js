@@ -7,6 +7,8 @@ import { app, $, h, icon, on, emit, slotName, say, task, act, busy, confirmDialo
 import { presetToJSON, presetFromJSON, filePresets, parsePresetFile, clonePreset, cleanName } from "./pxedit.js";
 import { knobIndex } from "./pxlib.js";
 import { globalsNow, loadGlobals } from "./edmidi.js";
+import { PKG_FORMAT } from "./pxpack.js";
+import { importPackage } from "./edpackage.js";
 
 // ---- reading the pedal ----
 export async function refreshState() { app.st = await app.ed.state(); emit("state", {}); }
@@ -324,8 +326,11 @@ export function exportAll() {
   });
 }
 export async function importFile(f) {
-  let list;
-  try { list = parsePresetFile(await f.text()); } catch (_) { say(`${f.name} is not an OpenPocket preset file.`, "err"); return; }
+  let list, text = "";
+  try { text = await f.text(); } catch (_) { }
+  // (ettorebox beta 65: a sound package picked here goes where it belongs, edpackage.js)
+  try { const o = JSON.parse(text); if (o && o.format === PKG_FORMAT) return importPackage(o, f.name); } catch (_) { }
+  try { list = parsePresetFile(text); } catch (_) { say(`${f.name} is not an OpenPocket preset file.`, "err"); return; }
   if (!list.length) { say(`${f.name} holds no preset.`, "err"); return; }
   if (list.length === 1) return importOne(list[0], f.name);
   const ok = list.filter((o) => Number.isInteger(o.slot) && o.slot >= 1 && o.slot <= app.slots.length);

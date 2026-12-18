@@ -3,7 +3,7 @@
 // current preset; controls learned from another MIDI device (a foot controller on this computer), which this page
 // passes on to the pedal as editor commands while it is open; and a monitor of what arrives. docs/MIDI.md, docs/pxmidi.js.
 
-import { app, $, h, icon, on, emit, blk, typeOf, slotName, say, confirmDialog, fwLabel } from "./edcore.js";
+import { app, $, h, fill, icon, on, emit, blk, typeOf, slotName, say, confirmDialog, fwLabel } from "./edcore.js";
 import { sendParam, setOn, setType, tapTempo } from "./edsound.js";
 import { selectPreset, stepPreset, refreshState } from "./edpresets.js";
 import { decode, ccParam, ccOn, ccToggle, ccType, ccTarget, resolve, action, learn, cleanMappings, sameTgt, NPAR,
@@ -264,9 +264,9 @@ async function finishCatchHere(c) {
 // the tables changed: the phone's LIVE page hears it (edlive.js), the MIDI section is drawn again
 function changed() { emit("learned"); renderMap(); }
 async function savePmap(entries, each = pmap.each, inputDb = pmap.inputDb, tails = pmap.tails, btPower = pmap.btPower, outMode = pmap.outMode,
-  usb = pmap.usb, more = pmap.more, eq = pmap.eq) {
+  usb = pmap.usb, more = pmap.more, eq = pmap.eq, midi = pmap.midi) {
   try {
-    const r = await app.ed.setPedalMap(each, entries, inputDb, tails, btPower, outMode, usb, more, eq);
+    const r = await app.ed.setPedalMap(each, entries, inputDb, tails, btPower, outMode, usb, more, eq, midi);
     if (r.rc === 0) pmap = r; else say(refusal(r, hasHoldIn(entries)), "err");
   } catch (e) { say(`Not changed: ${e.message}`, "err"); }
   changed();
@@ -277,6 +277,26 @@ const EQ_HZ = [160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2
 const EQ_WIDTH = ["Very wide", "Wide", "Medium", "Narrow", "Very narrow"];
 const EQ_DB = Array.from({ length: 25 }, (_, i) => [i - 12, i === 12 ? "0 dB (flat)" : `${i > 12 ? "+" : ""}${i - 12} dB`]);
 const setEq = (k, v) => savePmap(pmap.entries, pmap.each, pmap.inputDb, pmap.tails, pmap.btPower, pmap.outMode, pmap.usb, pmap.more, { ...pmap.eq, [k]: v });
+// (protocol 17, ettorebox beta 66) SETTINGS' CHANNEL, SEND and CLOCK > TEMPO
+const setMidi = (k, v) => savePmap(pmap.entries, pmap.each, pmap.inputDb, pmap.tails, pmap.btPower, pmap.outMode, pmap.usb, pmap.more, pmap.eq, { ...pmap.midi, [k]: v });
+// (protocol 17) the pedal's input check for SETTINGS' INPUT, as its SETTINGS page says it on the INPUT row (PING's last bytes,
+// read every second or so): what the guitar's playing asks for, and the button that sets it. The pedal keeps the loudest of the
+// last 3 s, so one hard strum is enough
+const dbText = (d) => `${d > 0 ? "+" : d < 0 ? "−" : ""}${Math.abs(d)} dB`;
+function paintCheck() {
+  const el = $("ichk"), k = app.ping && app.ping.inputCheck && app.ping.inputCheck.settings;
+  if (!el) return;
+  el.hidden = !k || !pmap;
+  if (el.hidden) return;
+  const to = Math.max(-10, Math.min(10, pmap.inputDb + k.change)), move = (k.verdict === "low" || k.verdict === "hot") && to !== pmap.inputDb;
+  el.dataset.v = k.verdict;
+  const words = { quiet: "Play hard, as loud as live, to check it.", good: "The level is right.",
+    clip: "The guitar is too hot for the pedal's input: turn the guitar's volume down.",
+    low: move ? `Low: ${dbText(to)} would suit.` : "Low even at +10 dB: turn the guitar up, or a booster before the pedal.",
+    hot: move ? `Hot: ${dbText(to)} would suit.` : "Hot even at −10 dB: turn the guitar's volume down." };
+  fill(el, h("span", { text: `Input check: ${words[k.verdict]}` }),
+    move && h("button", { type: "button", class: "btn small", text: `Set ${dbText(to)}`, onclick: () => savePmap(pmap.entries, pmap.each, to) }));
+}
 async function loadPmap() {
   pmap = null;
   if (app.conn !== "ready" || !app.ed || !app.ed.hasPedalLearn) return;
@@ -312,7 +332,7 @@ export async function refreshTables() {
 export async function writeMap(entries) {
   if (!pmap || app.conn !== "ready") return "This pedal cannot learn controls.";
   try {
-    const r = await app.ed.setPedalMap(pmap.each, entries, pmap.inputDb, pmap.tails, pmap.btPower, pmap.outMode, pmap.usb, pmap.more, pmap.eq);
+    const r = await app.ed.setPedalMap(pmap.each, entries, pmap.inputDb, pmap.tails, pmap.btPower, pmap.outMode, pmap.usb, pmap.more, pmap.eq, pmap.midi);
     if (r.rc !== 0) return refusal(r, hasHoldIn(entries));
     pmap = r;
     return "";
@@ -422,7 +442,9 @@ function renderConn() {
       ua && h("dd", { id: "uarow" }, h("span", { id: "uastate", text: uaText(ua) }), " ",
         h("button", { type: "button", class: "btn small", id: "uabtn", text: ua.on ? "Turn off" : "Turn on", onclick: uaToggle }))),
     ua && h("p", { class: "dim", id: "uanote", text: "With USB audio on, the pedal is also a USB sound card, with no driver to install (stereo, 16 bit, 44.1 kHz). The computer records the pedal's sound, and what the computer plays comes out of the pedal's output." }),
-    app.ed.hasScenes10 ? h("p", { class: "dim" }, "CHANNEL, SEND and CLOCK > TEMPO are set on the pedal (", h("b", { text: "hold FX for 0.8 s" }),
+    app.ed.hasTuner ? h("p", { class: "dim" }, "The pedal's SETTINGS page (on the pedal: ", h("b", { text: "hold FX for 0.8 s" }),
+      ") is under Settings below. USB PORT, which turns the pedal's USB port into a host for a footswitch on a cable, stays on the pedal: it would cut a computer's link.")
+    : app.ed.hasScenes10 ? h("p", { class: "dim" }, "CHANNEL, SEND and CLOCK > TEMPO are set on the pedal (", h("b", { text: "hold FX for 0.8 s" }),
       ": SETTINGS); the rest is under Settings below.")
     : h("p", { class: "dim" }, "The pedal's own MIDI settings are on the pedal: ", h("b", { text: "hold FX for 0.8 s" }),
       pmap ? ` (SETTINGS) for CHANNEL (OMNI or 1 to 16), SEND and CLOCK > ${app.ed.hasTempo ? "TEMPO" : "DELAY"}. SWITCH, INPUT, TAILS, BT POWER, OUTPUT${pmap.more ? `, GUITAR TONE, PICKUP, PLAY VIEW${app.ed.hasTwoJobs ? ", the two scene rows and VOL PEDAL" : " and the two scene rows"}` : ""} are also under Controls below; the editor cannot read or change the first three. `
@@ -556,8 +578,12 @@ function renderMap10(el, { learnbar, learnstate, ccTable, learnedEl }) {
     h("p", { class: "dim small set-intro", text: `The pedal's own settings, written to it at once (on the pedal: hold FX for SETTINGS). Each scene's switches are set with the scenes${app.ed && app.ed.hasBase ? "; the base switches are every preset's, where a scene has none of its own" : ""}.` }),
     grp("Controller", controllerRows10(row)),
     app.ed && app.ed.hasBase && g6 && g6.base && app.st && grp("Base switches", baseRows10(row)),
+    pmap && pmap.midi && grp("MIDI", [
+      row("Channel", [c.chan], "The channel the pedal listens and sends on. Omni: it listens on every channel and sends on channel 1."),
+      row("Send", [h("label", { class: "tick" }, c.send, " Tell a computer what changes")], "A preset change goes out as a Program Change, a setting as a Control Change (the MIDI reference)."),
+      row("MIDI clock", [h("label", { class: "tick" }, c.clock, " Sets the tempo")], "A computer's or a drum machine's clock sets the tempo the note values follow.")]),
     pmap && grp("Sound", [
-      row("Input level", [c.inp], "The guitar's level into the pedal, in every preset."),
+      row("Input level", [c.inp, pmap.midi && h("p", { class: "ichk", id: "ichk", hidden: true })], "The guitar's level into the pedal, in every preset."),
       c.tone && row("Guitar tone", [c.tone, c.pickup], "As a lower input load would make the guitar sound. Heard at once."),
       c.eqb && row("General EQ", [c.eqb, c.eqt], "Bass at 100 Hz and treble at 3.5 kHz, over every preset."),
       c.eqm && row("General EQ mid", [c.eqm, c.eqf, c.eqw], "A peak or a dip where the room or the speaker needs it."),
@@ -575,6 +601,7 @@ function renderMap10(el, { learnbar, learnstate, ccTable, learnedEl }) {
       row("The guitar there", [c.ug])]),
     pmap && grp("Bluetooth", [row("Transmit power", [c.bp], "Lower it if the guitar ticks while the radio works.")]),
     more);
+  paintCheck();
 }
 
 // the pedal's settings (MAP's): their controls, laid out by renderPmap (protocols 5 to 9) or renderMap10 (protocol 10)
@@ -623,6 +650,14 @@ function pmapControls() {
     c.scfeet = sel("pmapscfeet", "What the footswitches do in the scenes view", "feetPresets", [[0, "Step through the scenes"], [1, "Stay on the presets"]]);
     // (protocol 7, test build 51) where the expression pedal's volume acts: CC 117's, and a two-job pedal's while its block is off
     c.volat = app.ed.hasTwoJobs && sel("pmapvolat", "Where the expression pedal's volume acts", "volAt", [[0, "At the input, as the guitar's volume knob (AT INPUT)"], [1, "Before the delay and the reverb, the tone kept (BEFORE DLY)"]]);
+  }
+  // (protocol 17, ettorebox beta 66) SETTINGS' CHANNEL, SEND, CLOCK > TEMPO
+  if (pmap.midi) {
+    const ch = c.chan = h("select", { id: "pmapchan", "aria-label": "The pedal's MIDI channel", onchange: () => setMidi("chan", +ch.value) },
+      h("option", { value: "0", text: "Omni: any channel" }), Array.from({ length: 16 }, (_, i) => h("option", { value: String(i + 1), text: `Channel ${i + 1}` })));
+    ch.value = String(pmap.midi.chan);
+    const sd = c.send = h("input", { type: "checkbox", id: "pmapsend", checked: pmap.midi.send, onchange: () => setMidi("send", sd.checked) });
+    const ck = c.clock = h("input", { type: "checkbox", id: "pmapclock", checked: pmap.midi.clock, onchange: () => setMidi("clock", ck.checked) });
   }
   // (protocol 8, ettorebox beta 53) SETTINGS' EQ, over the whole guitar at the output, in every preset
   const eqSel = (id, label, k, opts) => {
@@ -880,5 +915,6 @@ export function initMidi() {
     else if (app.view === "midi") renderMap();
   });
   on("view", () => { if (app.view === "midi") renderAll(); else { learning = null; learnt = ""; } });
+  on("ping", paintCheck);                            // (protocol 17: the input check, as the pedal hears the guitar)
   addEventListener("keydown", (e) => { if (e.key === "Escape" && (learning || catching)) { learning = null; if (catching) { clearTimeout(catching.timer); catching = null; learnt = ""; } renderMap(); } });
 }
